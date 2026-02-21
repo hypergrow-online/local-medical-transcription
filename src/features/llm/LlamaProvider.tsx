@@ -5,19 +5,21 @@ import { getLlmModelPath, isLlmModelDownloaded } from './modelManager';
 
 type LlamaContextType = {
   context: LlamaContext | null;
+  getContext: () => LlamaContext | null;
   isLoading: boolean;
   isReady: boolean;
   error: string | null;
-  loadModel: () => Promise<void>;
+  loadModel: () => Promise<boolean>;
   releaseModel: () => Promise<void>;
 };
 
 const LlamaCtx = createContext<LlamaContextType>({
   context: null,
+  getContext: () => null,
   isLoading: false,
   isReady: false,
   error: null,
-  loadModel: async () => {},
+  loadModel: async () => false,
   releaseModel: async () => {},
 });
 
@@ -32,13 +34,14 @@ export function LlamaProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const llmModelStatus = useAppStore((s) => s.llmModelStatus);
 
-  const loadModel = useCallback(async () => {
-    if (contextRef.current || isLoading) return;
+  const loadModel = useCallback(async (): Promise<boolean> => {
+    if (contextRef.current) return true;
+    if (isLoading) return false;
 
     const downloaded = await isLlmModelDownloaded();
     if (!downloaded) {
       setError('Modelo LLM no descargado. Vaya a Ajustes.');
-      return;
+      return false;
     }
 
     setIsLoading(true);
@@ -46,6 +49,7 @@ export function LlamaProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const modelPath = getLlmModelPath();
+      console.log('[LLM] Cargando modelo desde:', modelPath);
       const context = await initLlama({
         model: modelPath,
         n_ctx: 2048,
@@ -54,12 +58,19 @@ export function LlamaProvider({ children }: { children: React.ReactNode }) {
       });
       contextRef.current = context;
       setIsReady(true);
+      console.log('[LLM] Modelo cargado exitosamente');
+      return true;
     } catch (e: any) {
+      console.error('[LLM] Error cargando modelo:', e);
       setError(`Error cargando LLM: ${e.message}`);
+      return false;
     } finally {
       setIsLoading(false);
     }
   }, [isLoading]);
+
+  // Getter que siempre lee del ref actual (evita closures obsoletos)
+  const getContext = useCallback(() => contextRef.current, []);
 
   const releaseModel = useCallback(async () => {
     if (contextRef.current) {
@@ -79,6 +90,7 @@ export function LlamaProvider({ children }: { children: React.ReactNode }) {
     <LlamaCtx.Provider
       value={{
         context: contextRef.current,
+        getContext,
         isLoading,
         isReady,
         error,

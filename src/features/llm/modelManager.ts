@@ -1,19 +1,29 @@
 import * as FileSystem from 'expo-file-system/legacy';
 
 const LLM_MODEL_URL =
-  'https://huggingface.co/hugging-quants/Llama-3.2-1B-Instruct-Q4_K_M-GGUF/resolve/main/llama-3.2-1b-instruct-q4_k_m.gguf';
-const LLM_MODEL_FILENAME = 'llama-3.2-1b-instruct-q4_k_m.gguf';
+  'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf';
+const LLM_MODEL_FILENAME = 'qwen2.5-1.5b-instruct-q4_k_m.gguf';
+const OLD_LLM_MODEL_FILENAMES = [
+  'llama-3.2-1b-instruct-q4_k_m.gguf',
+  'qwen2.5-3b-instruct-q4_k_m.gguf',
+];
 
 export function getLlmModelDir(): string {
   return `${FileSystem.documentDirectory}models/`;
 }
 
-export function getLlmModelPath(): string {
+// URI con file:// para expo-file-system
+export function getLlmModelUri(): string {
   return `${getLlmModelDir()}${LLM_MODEL_FILENAME}`;
 }
 
+// Ruta nativa sin file:// para llama.rn (Java)
+export function getLlmModelPath(): string {
+  return getLlmModelUri().replace(/^file:\/\//, '');
+}
+
 export async function isLlmModelDownloaded(): Promise<boolean> {
-  const info = await FileSystem.getInfoAsync(getLlmModelPath());
+  const info = await FileSystem.getInfoAsync(getLlmModelUri());
   return info.exists;
 }
 
@@ -26,17 +36,17 @@ export async function downloadLlmModel(
     await FileSystem.makeDirectoryAsync(modelDir, { intermediates: true });
   }
 
-  const modelPath = getLlmModelPath();
+  const modelUri = getLlmModelUri();
 
-  const fileInfo = await FileSystem.getInfoAsync(modelPath);
+  const fileInfo = await FileSystem.getInfoAsync(modelUri);
   if (fileInfo.exists) {
     onProgress(1);
-    return modelPath;
+    return modelUri;
   }
 
   const downloadResumable = FileSystem.createDownloadResumable(
     LLM_MODEL_URL,
-    modelPath,
+    modelUri,
     {},
     (downloadProgress) => {
       const progress =
@@ -55,9 +65,22 @@ export async function downloadLlmModel(
 }
 
 export async function deleteLlmModel(): Promise<void> {
-  const path = getLlmModelPath();
-  const info = await FileSystem.getInfoAsync(path);
+  const uri = getLlmModelUri();
+  const info = await FileSystem.getInfoAsync(uri);
   if (info.exists) {
-    await FileSystem.deleteAsync(path);
+    await FileSystem.deleteAsync(uri);
   }
+}
+
+export async function deleteOldLlmModel(): Promise<boolean> {
+  let deleted = false;
+  for (const filename of OLD_LLM_MODEL_FILENAMES) {
+    const oldUri = `${getLlmModelDir()}${filename}`;
+    const info = await FileSystem.getInfoAsync(oldUri);
+    if (info.exists) {
+      await FileSystem.deleteAsync(oldUri);
+      deleted = true;
+    }
+  }
+  return deleted;
 }

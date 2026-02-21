@@ -20,6 +20,10 @@ interface AppState {
   setLlmModelStatus: (status: ModelStatus) => void;
   setLlmModelPath: (path: string | null) => void;
   setLlmDownloadProgress: (progress: number) => void;
+
+  // Custom system prompt
+  customSystemPrompt: string | null;
+  setCustomSystemPrompt: (prompt: string | null) => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -38,6 +42,9 @@ export const useAppStore = create<AppState>()(
       setLlmModelStatus: (status) => set({ llmModelStatus: status }),
       setLlmModelPath: (path) => set({ llmModelPath: path }),
       setLlmDownloadProgress: (progress) => set({ llmDownloadProgress: progress }),
+
+      customSystemPrompt: null,
+      setCustomSystemPrompt: (prompt) => set({ customSystemPrompt: prompt }),
     }),
     {
       name: 'app-store',
@@ -47,6 +54,7 @@ export const useAppStore = create<AppState>()(
         whisperModelPath: state.whisperModelPath,
         llmModelStatus: state.llmModelStatus === 'downloading' ? 'not_downloaded' : state.llmModelStatus,
         llmModelPath: state.llmModelPath,
+        customSystemPrompt: state.customSystemPrompt,
       }),
     }
   )

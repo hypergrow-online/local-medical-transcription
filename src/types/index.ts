@@ -13,6 +13,8 @@ export interface MedicalRecord {
   id: number;
   patient_id: number;
   transcripcion_cruda: string;
+  texto_estructurado: string | null;
+  // Columnas legacy (migración v1) - se mantienen por compatibilidad
   motivo_consulta: string | null;
   enfermedad_actual: string | null;
   antecedentes_personales: string | null;

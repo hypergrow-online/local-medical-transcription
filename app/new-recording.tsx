@@ -9,6 +9,7 @@ import {
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
+  Share,
 } from 'react-native';
 import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -21,8 +22,7 @@ import { recordService } from '@/db/records';
 import { RecordingControls } from '@/components/RecordingControls';
 import { MedicalRecordView } from '@/components/MedicalRecordView';
 import { PatientSelector } from '@/components/PatientSelector';
-import { LoadingOverlay } from '@/components/ui/LoadingOverlay';
-import type { Patient, MedicalRecord } from '@/types';
+import type { Patient } from '@/types';
 
 type Step = 'patient' | 'recording' | 'review' | 'structuring' | 'result';
 
@@ -48,7 +48,7 @@ export default function NewRecordingScreen() {
     }
   }
 
-  // Paso 2: Iniciar grabacion (whisper graba + transcribe simultaneamente)
+  // Paso 2: Iniciar grabacion con whisper.rn (graba audio PCM nativo)
   async function handleStartRecording() {
     console.log('[FLOW] handleStartRecording');
 
@@ -61,19 +61,20 @@ export default function NewRecordingScreen() {
       return;
     }
 
-    // Iniciar timer + transcripcion realtime de whisper
+    // Iniciar timer + grabacion de audio via whisper.rn
     recording.startTimer();
-    await whisper.startRealtimeTranscription();
-    console.log('[FLOW] Grabacion + transcripcion iniciada');
+    await whisper.startRecording();
+    console.log('[FLOW] Grabacion iniciada');
   }
 
-  // Detener grabacion y pasar a revision
+  // Detener grabacion y transcribir el audio WAV capturado
   async function handleStopRecording() {
     console.log('[FLOW] handleStopRecording');
     recording.stopTimer();
 
-    const text = await whisper.stopRealtimeTranscription();
-    console.log('[FLOW] Transcripcion final, length:', text?.length, 'texto:', text?.substring(0, 200));
+    // Detener grabacion y transcribir archivo WAV (modo batch)
+    const text = await whisper.stopAndTranscribe();
+    console.log('[FLOW] Transcripcion completada, length:', text?.length, 'texto:', text?.substring(0, 200));
 
     if (!text || text.trim().length === 0) {
       console.warn('[FLOW] Transcripcion vacia!');
@@ -94,11 +95,9 @@ export default function NewRecordingScreen() {
     console.log('[FLOW] Whisper liberado, cargando LLM...');
 
     // Cargar LLM si no esta listo
-    if (!llama.isReady) {
-      await llama.loadModel();
-    }
+    const modelLoaded = llama.isReady || await llama.loadModel();
 
-    if (!llama.isReady) {
+    if (!modelLoaded) {
       Alert.alert('Modelo no disponible', 'Descargue el modelo LLM en Ajustes primero.');
       setStep('review');
       return;
@@ -113,6 +112,38 @@ export default function NewRecordingScreen() {
     }
   }
 
+  // Formatear historia medica como texto para compartir por WhatsApp
+  // Convierte subtitulos como "Motivo de consulta:" a negritas de WhatsApp "*Motivo de consulta:*"
+  // Convierte titulos de seccion a negritas WhatsApp
+  // Detecta lineas como "Enfermedad actual:", "Diagnostico presuntivo:", "Torax:", "PA:" etc.
+  function formatForWhatsApp(text: string): string {
+    return text.replace(/^([A-ZÁÉÍÓÚa-záéíóú][A-ZÁÉÍÓÚa-záéíóúñÑ /]+:)\s*$/gm, '*$1*');
+  }
+
+  function formatMedicalRecordText(): string {
+    const lines: string[] = [];
+    lines.push('*HISTORIA MEDICA*');
+    if (selectedPatient) {
+      lines.push(`*Paciente:* ${selectedPatient.nombre}`);
+      if (selectedPatient.cedula) lines.push(`*Cedula:* ${selectedPatient.cedula}`);
+    }
+    lines.push(`*Fecha:* ${new Date().toLocaleDateString('es-VE', { day: '2-digit', month: '2-digit', year: 'numeric' })}`);
+    lines.push('');
+    if (structurer.result) {
+      lines.push(formatForWhatsApp(structurer.result));
+    }
+    return lines.join('\n').trim();
+  }
+
+  async function handleShare() {
+    const text = formatMedicalRecordText();
+    try {
+      await Share.share({ message: text });
+    } catch (e: any) {
+      Alert.alert('Error', 'No se pudo compartir el texto.');
+    }
+  }
+
   // Paso 4: Guardar
   async function handleSave() {
     if (!selectedPatient || !structurer.result) return;
@@ -123,7 +154,7 @@ export default function NewRecordingScreen() {
         transcripcion_cruda: editableTranscription,
         duracion_audio: recording.duration,
       });
-      await recordService.updateStructuredData(db, recordId, structurer.result);
+      await recordService.updateStructuredText(db, recordId, structurer.result);
 
       Alert.alert('Guardado', 'La historia medica se guardo exitosamente.', [
         { text: 'OK', onPress: () => router.back() },
@@ -185,16 +216,19 @@ export default function NewRecordingScreen() {
             </View>
 
             <RecordingControls
-              isRecording={whisper.isRecording}
+              isRecording={whisper.isRecording || whisper.isTranscribing}
               duration={recording.duration}
-              liveText={whisper.liveText}
+              liveText={whisper.isTranscribing ? 'Transcribiendo audio...' : undefined}
               onStart={handleStartRecording}
               onStop={handleStopRecording}
-              disabled={whisper.state === 'loading'}
+              disabled={whisper.state === 'loading' || whisper.isTranscribing}
             />
 
             {whisper.state === 'loading' && (
               <Text style={styles.loadingText}>Cargando modelo de voz...</Text>
+            )}
+            {whisper.isTranscribing && (
+              <Text style={styles.loadingText}>Procesando audio, esto puede tomar un momento...</Text>
             )}
             {whisper.error && (
               <Text style={styles.errorText}>{whisper.error}</Text>
@@ -244,20 +278,18 @@ export default function NewRecordingScreen() {
 
         {step === 'result' && structurer.result && (
           <View>
-            <Text style={styles.stepTitle}>Historia Medica Estructurada</Text>
+            <Text style={styles.stepTitle}>Historia Clinica</Text>
 
-            <MedicalRecordView
-              record={{
-                ...({} as MedicalRecord),
-                ...structurer.result,
-                transcripcion_cruda: editableTranscription,
-                llm_procesado: 1,
-              }}
-            />
+            <MedicalRecordView text={structurer.result} />
 
             <Pressable style={styles.saveBtn} onPress={handleSave}>
               <Ionicons name="checkmark-circle-outline" size={22} color="#fff" />
               <Text style={styles.saveBtnText}>Guardar Historia Medica</Text>
+            </Pressable>
+
+            <Pressable style={styles.shareBtn} onPress={handleShare}>
+              <Ionicons name="share-social-outline" size={22} color="#2563eb" />
+              <Text style={styles.shareBtnText}>Compartir / Copiar</Text>
             </Pressable>
           </View>
         )}
@@ -352,7 +384,20 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
     marginTop: 20,
-    marginBottom: 40,
   },
   saveBtnText: { color: '#fff', fontSize: 17, fontWeight: '600' },
+  shareBtn: {
+    borderRadius: 12,
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 12,
+    marginBottom: 40,
+    borderWidth: 1.5,
+    borderColor: '#2563eb',
+    backgroundColor: '#eff6ff',
+  },
+  shareBtnText: { color: '#2563eb', fontSize: 16, fontWeight: '600' },
 });

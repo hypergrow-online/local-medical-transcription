@@ -8,12 +8,18 @@ export function getWhisperModelDir(): string {
   return `${FileSystem.documentDirectory}models/`;
 }
 
-export function getWhisperModelPath(): string {
+// URI con file:// para expo-file-system
+export function getWhisperModelUri(): string {
   return `${getWhisperModelDir()}${WHISPER_MODEL_FILENAME}`;
 }
 
+// Ruta nativa sin file:// para whisper.rn (Java FileInputStream)
+export function getWhisperModelPath(): string {
+  return getWhisperModelUri().replace(/^file:\/\//, '');
+}
+
 export async function isWhisperModelDownloaded(): Promise<boolean> {
-  const info = await FileSystem.getInfoAsync(getWhisperModelPath());
+  const info = await FileSystem.getInfoAsync(getWhisperModelUri());
   return info.exists;
 }
 
@@ -26,17 +32,17 @@ export async function downloadWhisperModel(
     await FileSystem.makeDirectoryAsync(modelDir, { intermediates: true });
   }
 
-  const modelPath = getWhisperModelPath();
+  const modelUri = getWhisperModelUri();
 
-  const fileInfo = await FileSystem.getInfoAsync(modelPath);
+  const fileInfo = await FileSystem.getInfoAsync(modelUri);
   if (fileInfo.exists) {
     onProgress(1);
-    return modelPath;
+    return modelUri;
   }
 
   const downloadResumable = FileSystem.createDownloadResumable(
     WHISPER_MODEL_URL,
-    modelPath,
+    modelUri,
     {},
     (downloadProgress) => {
       const progress =
@@ -55,9 +61,9 @@ export async function downloadWhisperModel(
 }
 
 export async function deleteWhisperModel(): Promise<void> {
-  const path = getWhisperModelPath();
-  const info = await FileSystem.getInfoAsync(path);
+  const uri = getWhisperModelUri();
+  const info = await FileSystem.getInfoAsync(uri);
   if (info.exists) {
-    await FileSystem.deleteAsync(path);
+    await FileSystem.deleteAsync(uri);
   }
 }

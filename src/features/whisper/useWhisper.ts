@@ -3,11 +3,28 @@ import {
   initWhisper,
   WhisperContext,
   TranscribeRealtimeHandle,
-  TranscribeRealtimeEvent,
 } from 'whisper.rn';
+import * as FileSystem from 'expo-file-system/legacy';
 import { getWhisperModelPath, isWhisperModelDownloaded } from './whisperService';
 
-type WhisperState = 'unloaded' | 'loading' | 'ready' | 'recording' | 'error';
+type WhisperState = 'unloaded' | 'loading' | 'ready' | 'recording' | 'transcribing' | 'error';
+
+// Convierte URI file:// a ruta nativa del filesystem
+// FileSystem.documentDirectory devuelve "file:///data/user/0/.../files/"
+// Pero Java FileOutputStream/FileInputStream necesitan "/data/user/0/.../files/"
+function toNativePath(uri: string): string {
+  return uri.replace(/^file:\/\//, '');
+}
+
+// URI para expo-file-system (con file://)
+function getRecordingOutputUri(): string {
+  return `${FileSystem.documentDirectory}whisper_recording.wav`;
+}
+
+// Ruta nativa para whisper.rn (sin file://)
+function getRecordingOutputNativePath(): string {
+  return toNativePath(getRecordingOutputUri());
+}
 
 export function useWhisper() {
   const contextRef = useRef<WhisperContext | null>(null);
@@ -15,7 +32,6 @@ export function useWhisper() {
   const [state, setState] = useState<WhisperState>('unloaded');
   const [error, setError] = useState<string | null>(null);
   const [liveText, setLiveText] = useState('');
-  const [sliceTexts, setSliceTexts] = useState<string[]>([]);
 
   const loadModel = useCallback(async () => {
     console.log('[WHISPER] loadModel llamado, state actual:', state);
@@ -52,105 +68,148 @@ export function useWhisper() {
     }
   }, [state]);
 
-  // Iniciar grabacion + transcripcion en tiempo real
-  const startRealtimeTranscription = useCallback(async () => {
+  // Iniciar grabacion usando whisper.rn como grabador de audio PCM nativo.
+  // Se usa transcribeRealtime() con audioOutputPath para guardar el WAV.
+  // La transcripcion realtime se ignora (modelo demasiado lento para tiempo real).
+  // Despues de detener se transcribe el archivo WAV en modo batch.
+  const startRecording = useCallback(async () => {
     const ctx = contextRef.current;
     if (!ctx) {
-      console.error('[WHISPER] Contexto es null, no se puede iniciar realtime');
+      console.error('[WHISPER] Contexto es null');
       setError('Whisper no esta cargado');
       return;
     }
 
-    console.log('[WHISPER] Iniciando transcripcion en tiempo real...');
+    const nativePath = getRecordingOutputNativePath();
+    console.log('[WHISPER] Iniciando grabacion con audioOutputPath (nativo):', nativePath);
     setState('recording');
     setError(null);
     setLiveText('');
-    setSliceTexts([]);
 
     try {
-      const handle = await ctx.transcribeRealtime({
+      // Usar realtimeAudioMinSec muy alto para que NO intente transcribir durante la grabacion.
+      // Solo queremos que grabe audio PCM y lo guarde en el archivo.
+      const options = {
         language: 'es',
         maxLen: 0,
         translate: false,
-        realtimeAudioSec: 0, // sin limite
-        realtimeAudioSliceSec: 25, // procesar en segmentos de 25s
-        realtimeAudioMinSec: 3, // minimo 3s antes de procesar
-      });
+        realtimeAudioSec: 300, // maximo 5 minutos
+        realtimeAudioSliceSec: 300, // un solo slice gigante
+        realtimeAudioMinSec: 300, // no transcribir hasta tener 300s (nunca durante grabacion)
+        audioOutputPath: nativePath, // ruta NATIVA sin file:// para Java FileOutputStream
+      };
+      console.log('[WHISPER] Opciones:', JSON.stringify(options));
 
-      console.log('[WHISPER] transcribeRealtime iniciado exitosamente');
+      const handle = await ctx.transcribeRealtime(options);
+      console.log('[WHISPER] Grabacion iniciada (audio se guarda en:', nativePath, ')');
 
-      handle.subscribe((event: TranscribeRealtimeEvent) => {
-        console.log('[WHISPER-RT] Evento recibido:', JSON.stringify({
+      // Subscribir para detectar errores, pero ignorar resultados de transcripcion
+      handle.subscribe((event: any) => {
+        console.log('[WHISPER-RT] Evento:', JSON.stringify({
           isCapturing: event.isCapturing,
-          sliceIndex: event.sliceIndex,
-          processTime: event.processTime,
           recordingTime: event.recordingTime,
           code: event.code,
-          resultLength: event.data?.result?.length,
-          resultText: event.data?.result?.substring(0, 100),
           error: event.error,
         }));
 
-        if (event.data?.result) {
-          const text = event.data.result.trim();
-          if (text) {
-            // Actualizar texto en vivo del slice actual
-            setLiveText(text);
-
-            // Si terminó un slice, guardarlo
-            if (!event.isCapturing || event.code === 0) {
-              setSliceTexts(prev => {
-                const updated = [...prev];
-                updated[event.sliceIndex] = text;
-                return updated;
-              });
-            }
-          }
-        }
-
         if (event.error) {
           console.error('[WHISPER-RT] Error:', event.error);
+          setError(event.error);
         }
       });
 
       realtimeRef.current = handle;
     } catch (e: any) {
-      console.error('[WHISPER] Error iniciando realtime:', e);
+      console.error('[WHISPER] Error iniciando grabacion:', e);
       setError(`Error grabando: ${e.message}`);
       setState('ready');
     }
   }, []);
 
-  // Detener grabacion y obtener texto final
-  const stopRealtimeTranscription = useCallback(async (): Promise<string> => {
-    console.log('[WHISPER] Deteniendo transcripcion realtime...');
+  // Detener grabacion y transcribir el archivo WAV guardado en modo batch
+  const stopAndTranscribe = useCallback(async (): Promise<string> => {
+    console.log('[WHISPER] Deteniendo grabacion...');
 
+    // 1. Detener la grabacion realtime
     if (realtimeRef.current) {
       await realtimeRef.current.stop();
       realtimeRef.current = null;
-      console.log('[WHISPER] Realtime detenido');
+      console.log('[WHISPER] Grabacion detenida');
     }
 
-    setState('ready');
+    // Esperar un momento para que el archivo se cierre completamente
+    await new Promise(resolve => setTimeout(resolve, 500));
 
-    // Combinar todos los slices
-    // sliceTexts tiene el texto completo de cada slice ya procesado
-    // liveText tiene el texto del slice actual (posiblemente incompleto)
-    const allTexts = [...sliceTexts];
-    // Si el liveText no está en los slices, agregarlo
-    if (liveText && !allTexts.includes(liveText)) {
-      allTexts.push(liveText);
+    // 2. Verificar que el archivo de audio existe (usar URI para expo-file-system)
+    const outputUri = getRecordingOutputUri();
+    const nativePath = getRecordingOutputNativePath();
+    const fileInfo = await FileSystem.getInfoAsync(outputUri);
+    console.log('[WHISPER] Archivo de audio (URI):', outputUri);
+    console.log('[WHISPER] Archivo de audio (nativo):', nativePath);
+    console.log('[WHISPER] Archivo info:', JSON.stringify(fileInfo));
+
+    if (!fileInfo.exists || (fileInfo as any).size < 1000) {
+      console.error('[WHISPER] Archivo de audio no existe o muy pequeno');
+      setState('ready');
+      return '';
     }
 
-    const finalText = allTexts
-      .filter(t => t && t.trim())
-      .join(' ')
-      .trim();
+    console.log('[WHISPER] Archivo WAV encontrado, tamano:', (fileInfo as any).size, 'bytes');
 
-    console.log('[WHISPER] Texto final combinado, length:', finalText.length, 'texto:', finalText.substring(0, 200));
+    // 3. Transcribir el archivo WAV en modo batch (usar ruta nativa para whisper.rn)
+    console.log('[WHISPER] Iniciando transcripcion batch del archivo WAV...');
+    setState('transcribing');
+    setLiveText('Transcribiendo audio...');
 
-    return finalText;
-  }, [sliceTexts, liveText]);
+    const ctx = contextRef.current;
+    if (!ctx) {
+      console.error('[WHISPER] Contexto liberado durante grabacion');
+      setState('ready');
+      return '';
+    }
+
+    try {
+      const { promise } = ctx.transcribe(nativePath, {
+        language: 'es',
+        maxLen: 0,
+        translate: false,
+      });
+
+      const result = await promise;
+      console.log('[WHISPER] Transcripcion batch completada:', JSON.stringify(result).substring(0, 300));
+
+      setState('ready');
+
+      // Extraer texto
+      let text = '';
+      if (typeof result.result === 'string' && result.result.trim()) {
+        text = result.result.trim();
+      } else if (Array.isArray(result.segments)) {
+        text = result.segments
+          .map((s: any) => s.text?.trim())
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+      }
+
+      console.log('[WHISPER] Texto final:', text.length, text.substring(0, 200));
+      setLiveText(text);
+
+      // Limpiar archivo temporal (usar URI para expo-file-system)
+      try {
+        await FileSystem.deleteAsync(outputUri, { idempotent: true });
+      } catch {
+        // Ignorar error al limpiar
+      }
+
+      return text;
+    } catch (e: any) {
+      console.error('[WHISPER] Error en transcripcion batch:', e);
+      setError(`Error transcribiendo: ${e.message}`);
+      setState('ready');
+      return '';
+    }
+  }, []);
 
   const releaseModel = useCallback(async () => {
     console.log('[WHISPER] releaseModel llamado');
@@ -166,21 +225,16 @@ export function useWhisper() {
     }
   }, []);
 
-  // Texto completo acumulado (para mostrar en UI)
-  const fullTranscription = [...sliceTexts.filter(t => t?.trim()), liveText?.trim()]
-    .filter(Boolean)
-    .join(' ')
-    .trim();
-
   return {
     state,
     error,
     loadModel,
-    startRealtimeTranscription,
-    stopRealtimeTranscription,
+    startRecording,
+    stopAndTranscribe,
     releaseModel,
-    liveText: fullTranscription,
+    liveText,
     isReady: state === 'ready',
     isRecording: state === 'recording',
+    isTranscribing: state === 'transcribing',
   };
 }

@@ -48,4 +48,12 @@ export async function initializeDatabase(db: SQLiteDatabase): Promise<void> {
     `);
     await db.execAsync('PRAGMA user_version = 1');
   }
+
+  if (currentVersion < 2) {
+    // Migrar a texto narrativo: una sola columna para el texto estructurado por IA
+    await db.execAsync(`
+      ALTER TABLE medical_records ADD COLUMN texto_estructurado TEXT;
+    `);
+    await db.execAsync('PRAGMA user_version = 2');
+  }
 }

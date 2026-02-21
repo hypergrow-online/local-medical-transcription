@@ -1,13 +1,11 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
-import type { MedicalRecord, MedicalRecordWithPatient, MedicalSectionKey } from '@/types';
+import type { MedicalRecord, MedicalRecordWithPatient } from '@/types';
 
 type CreateRecordInput = {
   patient_id: number;
   transcripcion_cruda: string;
   duracion_audio: number;
 };
-
-type StructuredData = Partial<Record<MedicalSectionKey, string | null>>;
 
 export const recordService = {
   async getAllForPatient(db: SQLiteDatabase, patientId: number): Promise<MedicalRecord[]> {
@@ -44,21 +42,10 @@ export const recordService = {
     return result.lastInsertRowId;
   },
 
-  async updateStructuredData(db: SQLiteDatabase, id: number, data: StructuredData): Promise<void> {
-    const fields: string[] = [];
-    const values: (string | number | null)[] = [];
-    for (const [key, value] of Object.entries(data)) {
-      if (value !== undefined) {
-        fields.push(`${key} = ?`);
-        values.push(value as string | null);
-      }
-    }
-    fields.push('llm_procesado = 1');
-    fields.push("updated_at = datetime('now')");
-    values.push(id);
+  async updateStructuredText(db: SQLiteDatabase, id: number, text: string): Promise<void> {
     await db.runAsync(
-      `UPDATE medical_records SET ${fields.join(', ')} WHERE id = ?`,
-      values
+      `UPDATE medical_records SET texto_estructurado = ?, llm_procesado = 1, updated_at = datetime('now') WHERE id = ?`,
+      [text, id]
     );
   },
 
