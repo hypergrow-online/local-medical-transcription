@@ -1,12 +1,12 @@
 {
   "expo": {
-    "name": "HistoriaMedica",
+    "name": "Historia Medica",
     "slug": "HistoriaMedica",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "historiamedica",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "splash": {
       "image": "./assets/images/splash-icon.png",
@@ -14,7 +14,11 @@
       "backgroundColor": "#ffffff"
     },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.historiamedica.app",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Esta app necesita acceso al microfono para transcribir notas de voz medicas."
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -22,18 +26,41 @@
         "backgroundColor": "#ffffff"
       },
       "edgeToEdgeEnabled": true,
-      "predictiveBackGestureEnabled": false
-    },
-    "web": {
-      "bundler": "metro",
-      "output": "static",
-      "favicon": "./assets/images/favicon.png"
+      "package": "com.historiamedica.app",
+      "permissions": [
+        "RECORD_AUDIO"
+      ]
     },
     "plugins": [
-      "expo-router"
+      "expo-router",
+      "expo-sqlite",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 24,
+            "compileSdkVersion": 35,
+            "targetSdkVersion": 35
+          },
+          "ios": {
+            "deploymentTarget": "15.1"
+          }
+        }
+      ],
+      [
+        "llama.rn",
+        {}
+      ]
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "329bc179-daf7-4886-8b6e-b1db201c641f"
+      }
+    },
+    "owner": "psicovitalapp"
   }
 }
